@@ -8656,6 +8656,82 @@ const KaraokeLyrics = (() => {
     return latinCount > 0 && latinCount >= cjkOrKanaCount;
   }
 
+  // Pinyin is generated in the WebView; Indonesian translation is fetched
+  // only for the active lyric and its immediate successor.
+  const lyricDecorationCache = new Map();
+  let pinyinModulePromise = null;
+
+  function hasChineseText(value) {
+    return /[\u3400-\u4dbf\u4e00-\u9fff]/.test(String(value || ""));
+  }
+
+  async function getPinyinModule() {
+    if (!pinyinModulePromise) {
+      pinyinModulePromise = import(
+        "https://cdn.jsdelivr.net/npm/pinyin-pro@3.26.0/dist/index.js"
+      ).catch((error) => {
+        pinyinModulePromise = null;
+        throw error;
+      });
+    }
+    return pinyinModulePromise;
+  }
+
+  async function translateLyricToIndonesian(text) {
+    const query = new URLSearchParams({
+      client: "gtx", sl: "zh-CN", tl: "id", dt: "t", q: text,
+    });
+    const response = await fetch(
+      `https://translate.googleapis.com/translate_a/single?${query.toString()}`
+    );
+    if (!response.ok) throw new Error("Translation service unavailable");
+    const data = await response.json();
+    const translated = Array.isArray(data?.[0])
+      ? data[0].map((part) => part?.[0] || "").join("")
+      : "";
+    if (!translated) throw new Error("Empty translation");
+    return translated;
+  }
+
+  function decorateLyricGroup(element, text) {
+    if (!element || element.dataset.decorationRequested === "true") return;
+    if (!hasChineseText(text)) return;
+    element.dataset.decorationRequested = "true";
+    const pinyinNode = element.querySelector(".karaoke-pinyin");
+    const translationNode = element.querySelector(".karaoke-indonesian");
+    if (!pinyinNode || !translationNode) return;
+    const key = String(text).trim();
+    const cached = lyricDecorationCache.get(key);
+    if (cached) {
+      pinyinNode.textContent = cached.pinyin || "";
+      translationNode.textContent = cached.translation || "";
+      pinyinNode.hidden = !cached.pinyin;
+      translationNode.hidden = !cached.translation;
+      return;
+    }
+    pinyinNode.hidden = false;
+    translationNode.hidden = false;
+    pinyinNode.textContent = "拼音加载中…";
+    translationNode.textContent = "Menerjemahkan…";
+    Promise.allSettled([
+      getPinyinModule().then((module) => {
+        const convert = module.pinyin || module.default?.pinyin;
+        if (typeof convert !== "function") throw new Error("Pinyin unavailable");
+        return convert(key, { toneType: "symbol", type: "string" });
+      }),
+      translateLyricToIndonesian(key),
+    ]).then((results) => {
+      const pinyin = results[0].status === "fulfilled" ? String(results[0].value || "") : "";
+      const translation = results[1].status === "fulfilled" ? String(results[1].value || "") : "";
+      lyricDecorationCache.set(key, { pinyin, translation });
+      if (!element.isConnected) return;
+      pinyinNode.textContent = pinyin || "拼音暂不可用";
+      translationNode.textContent = translation || "Terjemahan tidak tersedia";
+      pinyinNode.classList.toggle("is-unavailable", !pinyin);
+      translationNode.classList.toggle("is-unavailable", !translation);
+    });
+  }
+
   function splitGroupLines(lines) {
     const [orig, ...extras] = lines || [];
     let roma = null;
@@ -8700,6 +8776,8 @@ const KaraokeLyrics = (() => {
     return [
       `<div class="karaoke-group" data-index="${index}" data-start="${group.start}">`,
       renderLine(orig, "karaoke-orig", true),
+      `<div class="karaoke-pinyin" hidden></div>`,
+      `<div class="karaoke-indonesian" lang="id" hidden></div>`,
       renderLine(roma, "karaoke-roma", !!roma?.verbatim),
       renderLine(trans, "karaoke-trans", !!trans?.verbatim),
       "</div>",
@@ -8788,6 +8866,13 @@ const KaraokeLyrics = (() => {
       `.karaoke-group[data-index="${nextIndex}"]`,
     );
     if (!active) return;
+    decorateLyricGroup(active, groups[nextIndex]?.lines?.[0]?.text || "");
+    if (groups[nextIndex + 1]) {
+      const nextElement = body.querySelector(
+        `.karaoke-group[data-index="${nextIndex + 1}"]`,
+      );
+      decorateLyricGroup(nextElement, groups[nextIndex + 1]?.lines?.[0]?.text || "");
+    }
     if (nextIndex !== activeIndex) {
       body
         .querySelectorAll(".karaoke-group.active")
