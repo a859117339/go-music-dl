@@ -8659,22 +8659,10 @@ const KaraokeLyrics = (() => {
   // Pinyin is generated in the WebView; Indonesian translation is fetched
   // only for the active lyric and its immediate successor.
   const lyricDecorationCache = new Map();
-  let pinyinModulePromise = null;
+
 
   function hasChineseText(value) {
     return /[\u3400-\u4dbf\u4e00-\u9fff]/.test(String(value || ""));
-  }
-
-  async function getPinyinModule() {
-    if (!pinyinModulePromise) {
-      pinyinModulePromise = import(
-        "https://cdn.jsdelivr.net/npm/pinyin-pro@3.26.0/dist/index.js"
-      ).catch((error) => {
-        pinyinModulePromise = null;
-        throw error;
-      });
-    }
-    return pinyinModulePromise;
   }
 
   async function translateLyricToIndonesian(text) {
@@ -8711,23 +8699,19 @@ const KaraokeLyrics = (() => {
     }
     pinyinNode.hidden = false;
     translationNode.hidden = false;
-    pinyinNode.textContent = "拼音加载中…";
+    let pinyin = "";
+    try {
+      pinyin = window.pinyinPro.pinyin(key, { toneType: "symbol", type: "string" });
+    } catch (error) {
+      console.warn("Pinyin unavailable", error);
+    }
+    pinyinNode.textContent = pinyin || "拼音暂不可用";
+    pinyinNode.classList.toggle("is-unavailable", !pinyin);
     translationNode.textContent = "Menerjemahkan…";
-    Promise.allSettled([
-      getPinyinModule().then((module) => {
-        const convert = module.pinyin || module.default?.pinyin;
-        if (typeof convert !== "function") throw new Error("Pinyin unavailable");
-        return convert(key, { toneType: "symbol", type: "string" });
-      }),
-      translateLyricToIndonesian(key),
-    ]).then((results) => {
-      const pinyin = results[0].status === "fulfilled" ? String(results[0].value || "") : "";
-      const translation = results[1].status === "fulfilled" ? String(results[1].value || "") : "";
-      lyricDecorationCache.set(key, { pinyin, translation });
+    translateLyricToIndonesian(key).catch(() => "").then((translation) => {
+      if (pinyin && translation) lyricDecorationCache.set(key, { pinyin, translation });
       if (!element.isConnected) return;
-      pinyinNode.textContent = pinyin || "拼音暂不可用";
       translationNode.textContent = translation || "Terjemahan tidak tersedia";
-      pinyinNode.classList.toggle("is-unavailable", !pinyin);
       translationNode.classList.toggle("is-unavailable", !translation);
     });
   }
